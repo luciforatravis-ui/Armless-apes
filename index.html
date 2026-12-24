@@ -1,0 +1,166 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Armless Apes: Backrooms</title>
+<style>body{margin:0;background:#c9b458;color:#211c08;font:18px/1.5 system-ui}main{padding:24px;max-width:34em}canvas{position:fixed;inset:0;z-index:-1}</style>
+<main><h1>Armless Apes</h1><p id="s">Loading the backrooms…</p>
+<p>Swing your arms against floors and walls to move. Hold <b>grip + trigger</b> on your other arm and yank to rip it off. Swing it, walk on it, or throw it. Let go at the shoulder to reattach. Right stick turns. A or X fixes your arms.</p>
+<p>Models: “Backrooms VR” by VTX and “Free lethal ape type player model” by stvsr17, both CC BY 4.0.</p></main>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/","bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.0/build/index.module.js"}}</script>
+<script type="module">
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+import {clone} from 'three/addons/utils/SkeletonUtils.js';
+import {MeshBVH} from 'bvh';
+const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion(), UP=V(0,1,0), say=t=>document.getElementById('s').textContent=t;
+const R=new T.WebGLRenderer({antialias:true}); R.setSize(innerWidth,innerHeight); R.xr.enabled=true; R.xr.setReferenceSpaceType('local'); document.body.append(R.domElement);
+const scene=new T.Scene(); scene.background=new T.Color(0x15120a); scene.fog=new T.Fog(0x15120a,12,40);
+scene.add(new T.HemisphereLight(0xfff3c4,0x55481c,1.6));
+const cam=new T.PerspectiveCamera(80,innerWidth/innerHeight,.05,60), rig=new T.Group(); rig.add(cam); scene.add(rig);
+
+let map,ape; try{[map,ape]=await Promise.all(['map.glb','ape.glb'].map(f=>new GLTFLoader().loadAsync(f)));}catch(e){say('Could not load the models. Serve this folder over HTTPS; don’t open the file directly. '+e.message);throw e}
+scene.add(map.scene); scene.updateMatrixWorld(true);
+
+// collision mesh
+const pos=[];
+map.scene.traverse(o=>{if(!o.isMesh)return;const g=o.geometry,p=g.attributes.position,I=g.index,v=V();for(let i=0,n=I?I.count:p.count;i<n;i++){v.fromBufferAttribute(p,I?I.getX(i):i).applyMatrix4(o.matrixWorld);pos.push(v.x,v.y,v.z)}});
+const cg=new T.BufferGeometry(); cg.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+const bvh=new MeshBVH(cg), sph=new T.Sphere(), box=new T.Box3(), cp=V(), n=V();
+function push(p,r){let hit=false;sph.set(p,r);bvh.shapecast({intersectsBounds:b=>b.intersectsSphere(sph),intersectsTriangle:t=>{t.closestPointToPoint(sph.center,cp);const d=cp.distanceTo(sph.center);if(d<r){n.subVectors(sph.center,cp);if(d<1e-6)t.getNormal(n);sph.center.addScaledVector(n.normalize(),r-d);hit=true}}});p.copy(sph.center);return hit}
+function sweep(a,b,r){const p=a.clone(),s=Math.min(40,Math.max(1,Math.ceil(a.distanceTo(b)/(r*.7))));let hit=false;for(let i=0;i<s;i++){p.addScaledVector(b.clone().sub(p),1/(s-i));if(push(p,r))hit=true}return{p,hit}}
+const ray=new T.Ray(), cast=(o,d)=>{ray.set(o,d);return bvh.raycastFirst(ray,T.DoubleSide)};
+
+// open floor spots
+box.setFromBufferAttribute(cg.attributes.position);
+const spots=[];
+for(let i=0;i<6000&&spots.length<60;i++){const o=V(T.MathUtils.randFloat(box.min.x,box.max.x),2,T.MathUtils.randFloat(box.min.z,box.max.z)),h=cast(o,V(0,-1,0));if(!h||h.point.y>.25)continue;const c=h.point.clone().add(V(0,.8,0));if(cast(c,UP)&&!push(c.clone(),.55))spots.push(h.point.clone())}
+if(!spots.length)spots.push(V());
+const spot=()=>spots[Math.random()*spots.length|0].clone();
+
+// severed arm prop: cut the arm's triangles out of the bind pose
+function armMesh(root,side){
+  root.updateMatrixWorld(true);const sh=root.getObjectByName(side=='L'?'Bone_004_L_03':'Bone_004_R_015'),set=new Set();sh.traverse(b=>set.add(b));
+  const origin=sh.getWorldPosition(V()),tip=root.getObjectByName(side=='L'?'Bone_006_L_05':'Bone_006_R_017').getWorldPosition(V());
+  const align=Q().setFromUnitVectors(tip.sub(origin).normalize(),V(0,-1,0)),g=new T.Group();
+  root.traverse(m=>{if(!m.isSkinnedMesh)return;const G=m.geometry,si=G.attributes.skinIndex,sw=G.attributes.skinWeight,I=G.index,out=[],uv=[];
+    const inArm=i=>{let w=0;for(let k=0;k<4;k++)if(set.has(m.skeleton.bones[si.getComponent(i,k)]))w+=sw.getComponent(i,k);return w>.5};
+    for(let f=0;f<(I?I.count:si.count);f+=3){const ids=[0,1,2].map(k=>I?I.getX(f+k):f+k);if(!ids.every(inArm))continue;for(const i of ids){const v=V().fromBufferAttribute(G.attributes.position,i);m.applyBoneTransform(i,v);v.applyMatrix4(m.matrixWorld).sub(origin).applyQuaternion(align);out.push(v.x,v.y,v.z);if(G.attributes.uv)uv.push(G.attributes.uv.getX(i),G.attributes.uv.getY(i))}}
+    if(!out.length)return;const a=new T.BufferGeometry();a.setAttribute('position',new T.Float32BufferAttribute(out,3));if(uv.length)a.setAttribute('uv',new T.Float32BufferAttribute(uv,2));a.computeVertexNormals();g.add(new T.Mesh(a,m.material))});
+  g.add(new T.Mesh(new T.SphereGeometry(.07,12,8),new T.MeshLambertMaterial({color:0xd99a7c})));return g}
+const LEN=.95;
+
+// your body
+const me=ape.scene; me.updateMatrixWorld(true);
+const bot0=clone(me);
+const arms=['L','R'].map(s=>{const b=(s=='L'?['Bone_004_L_03','Bone_005_L_04','Bone_006_L_05']:['Bone_004_R_015','Bone_005_R_016','Bone_006_R_017']).map(x=>me.getObjectByName(x));const p=b.map(o=>o.getWorldPosition(V()));
+  const prop=armMesh(me,s);prop.visible=false;scene.add(prop);
+  return{bones:b,a:p[0].distanceTo(p[1]),b:p[1].distanceTo(p[2]),scale:b[0].scale.clone(),rest:b.map(o=>o.quaternion.clone()),on:true,prop,vel:V()}});
+me.traverse(o=>{if(o.isMesh)o.frustumCulled=false}); me.getObjectByName('Bone_002_02').scale.setScalar(.001); scene.add(me);
+
+function aim(bone,child,target){bone.updateWorldMatrix(true,true);const o=bone.getWorldPosition(V()),cur=child.getWorldPosition(V()).sub(o).normalize(),q=Q().setFromUnitVectors(cur,target.clone().sub(o).normalize()).multiply(bone.getWorldQuaternion(Q()));bone.quaternion.copy(bone.parent.getWorldQuaternion(Q()).invert().multiply(q));bone.updateWorldMatrix(false,true)}
+function ik(arm,target,side){const[u,f,h]=arm.bones;arm.bones.forEach((o,i)=>o.quaternion.copy(arm.rest[i]));u.updateWorldMatrix(true,true);
+  const s=u.getWorldPosition(V()),d=target.clone().sub(s),L=T.MathUtils.clamp(d.length(),.1,arm.a+arm.b-.001);d.normalize();
+  const x=(arm.a*arm.a-arm.b*arm.b+L*L)/(2*L),pole=V(side?1:-1,-.3,.7).applyQuaternion(headYaw);pole.addScaledVector(d,-pole.dot(d)).normalize();
+  aim(u,f,s.clone().addScaledVector(d,x).addScaledVector(pole,Math.sqrt(Math.max(0,arm.a*arm.a-x*x))));aim(f,h,s.clone().addScaledVector(d,L))}
+
+// other apes
+const bots=[0,1,2].map(()=>{const m=clone(bot0);m.traverse(o=>{if(o.isMesh){o.material=o.material.clone();o.frustumCulled=false}});const g=new T.Group();m.position.y=.65;g.add(m);g.position.copy(spot());scene.add(g);return{g,m,dir:Math.random()*7,arms:['Bone_004_L_03','Bone_004_R_015'].map(x=>m.getObjectByName(x)),stun:0}});
+let it=bots[0], cool=3; // it===null means you
+const tint=()=>bots.forEach(b=>b.m.traverse(o=>{if(o.isMesh)o.material.emissive?.set(b===it?0x991500:0)}));
+const sign=document.createElement('canvas');sign.width=512;sign.height=64;
+const stex=new T.CanvasTexture(sign),hud=new T.Mesh(new T.PlaneGeometry(.5,.0625),new T.MeshBasicMaterial({map:stex,transparent:true,depthTest:false}));hud.position.set(0,.3,-1);hud.renderOrder=9;cam.add(hud);
+function status(){const c=sign.getContext('2d');c.clearRect(0,0,512,64);c.font='bold 40px system-ui';c.textAlign='center';c.fillStyle=it?'#fff3c4':'#ff5436';c.fillText(it?'Run from the red ape':'You’re it! Tag an ape',256,46);stex.needsUpdate=true}
+function tag(to){it=to;cool=2.5;tint();status();buzz(0);buzz(1);pop(300)}
+let ac; function pop(f){ac??=new AudioContext();const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(40,t+.2);g.gain.setValueAtTime(.3,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.connect(g).connect(ac.destination);o.start();o.stop(t+.2)}
+
+// hands
+const hands=[0,1].map(i=>{const grip=R.xr.getControllerGrip(i);rig.add(grip);const h={grip,i,pad:null,side:i,last:V(),world:V(),prev:V(),vel:V(),touch:false,hold:null,rip:null,was:false,fresh:true};
+  grip.addEventListener('connected',e=>{h.side=e.data.handedness=='right'?1:0;h.pad=e.data.gamepad;h.fresh=true});grip.addEventListener('disconnected',()=>h.pad=null);return h});
+function buzz(side){hands.find(h=>h.side==side&&h.pad)?.pad.hapticActuators?.[0]?.pulse(1,120)}
+const vel=V(), headYaw=Q(), head=V(), history=[]; let turned=false;
+rig.position.copy(spot()).y+=1.1;
+function restore(a){a.on=true;a.prop.visible=false;hands.forEach(h=>{if(h.hold===a){h.hold=null;h.fresh=true}});hands.forEach(h=>{if(h.side==arms.indexOf(a))h.fresh=true})}
+const toWorld=local=>local.clone().applyQuaternion(rig.quaternion).add(rig.position);
+function refreshHead(){head.copy(toWorld(cam.position));const f=V(0,0,-1).applyQuaternion(cam.quaternion).applyQuaternion(rig.quaternion);headYaw.setFromAxisAngle(UP,Math.atan2(-f.x,-f.z))}
+
+function step(dt){
+  refreshHead();
+  // gravity and body
+  vel.y-=9.8*dt; const before=rig.position.clone(); rig.position.addScaledVector(vel,dt);
+  const move=V();let touching=0;
+  for(const h of hands){
+    if(!h.pad)continue;
+    const own=arms[h.side],grab=h.pad.buttons[1]?.pressed,both=grab&&h.pad.buttons[0]?.pressed;
+    const hw=toWorld(cam.position.clone().add(h.grip.position.clone().sub(cam.position).multiplyScalar(1.3)));
+    h.vel.lerp(hw.clone().sub(h.prev).sub(rig.position.clone().sub(before)).divideScalar(dt),.4);h.prev.copy(hw);h.world.copy(hw);
+    if(!own.on){h.touch=false;h.was=grab;continue}
+    // grab a loose arm
+    if(grab&&!h.was&&!h.hold){const a=arms.find(a=>!a.on&&!hands.some(o=>o.hold===a)&&new T.Line3(a.prop.position,a.prop.localToWorld(V(0,-LEN,0))).closestPointToPoint(hw,true,V()).distanceTo(hw)<.3);if(a){h.hold=a;h.fresh=true}}
+    // rip: the other arm, or with your teeth when only one is left
+    if(both&&!h.hold){
+      const other=arms[1-h.side];let target=null,anchor=null;
+      if(other.on){const o=hands.find(o=>o.side!=h.side&&o.pad),s=other.bones[0].getWorldPosition(V());target=other;anchor=s;
+        if(!h.rip&&new T.Line3(s,o?o.world:s).closestPointToPoint(hw,true,V()).distanceTo(hw)<.22)h.rip={t:target,d:hw.distanceTo(s)}}
+      else{target=own;anchor=head.clone().add(V(0,-.1,-.1).applyQuaternion(headYaw));if(!h.rip&&hw.distanceTo(anchor)<.25)h.rip={t:own,d:hw.distanceTo(anchor)}}
+      if(h.rip&&h.rip.t===target&&hw.distanceTo(anchor)>h.rip.d+.3){target.on=false;target.prop.visible=true;pop(500);buzz(0);buzz(1);h.rip=null;
+        if(target===own){own.prop.position.copy(hw);own.vel.copy(h.vel);h.touch=false;continue}h.hold=target;h.fresh=true}
+    }else h.rip=null;
+    const dir=V(0,0,-1).applyQuaternion(h.grip.getWorldQuaternion(Q()));
+    if(h.hold){const a=h.hold;a.prop.position.copy(hw);a.prop.quaternion.setFromUnitVectors(V(0,-1,0),dir);
+      if(!grab){h.hold=null;h.fresh=true;if(hw.distanceTo(a.bones[0].getWorldPosition(V()))<.25){restore(a);pop(200)}else a.vel.copy(h.vel).multiplyScalar(1.3).clampLength(0,12)}}
+    // locomotion point is the hand, or the tip of a held arm
+    const pt=h.hold?hw.clone().addScaledVector(dir,LEN):hw, r=.07;
+    if(h.fresh||h.last.distanceTo(head)>2.6){h.last.copy(head);h.last.copy(sweep(head,pt,r).p);h.touch=false;h.fresh=false}
+    else{const s=sweep(h.last,pt,r),probe=s.p.clone(),hit=s.hit||push(probe,r+.006);
+      if(hit){if(!h.touch){h.last.copy(s.p);h.touch=true;buzz(h.side)}move.add(h.last.clone().sub(pt));touching++;if(h.last.distanceTo(pt)>.8)h.fresh=true}
+      else{h.last.copy(pt);h.touch=false}}
+    h.was=grab;
+  }
+  if(touching){rig.position.add(move.divideScalar(touching));history.push(rig.position.clone().sub(before).divideScalar(dt));if(history.length>6)history.shift();vel.set(0,0,0)}
+  else if(history.length){history.forEach(v=>vel.add(v));vel.divideScalar(history.length).multiplyScalar(1.15).clampLength(0,7);history.length=0}
+  // head and belly collisions
+  for(const[dy,r]of[[0,.15],[-.65,.3]]){refreshHead();const c=head.clone().add(V(0,dy,0)),p=c.clone();if(push(p,r)){const d=p.sub(c);rig.position.add(d);d.normalize();const into=vel.dot(d);if(into<0)vel.addScaledVector(d,-into);if(d.y>.7){vel.x*=.85;vel.z*=.85}}}
+  // no arms left: hop with the left stick
+  const ls=hands.find(h=>h.side==0&&h.pad)?.pad;
+  if(ls&&!arms[0].on&&!arms[1].on&&Math.abs(vel.y)<.3){const m=V(ls.axes[2]||0,0,ls.axes[3]||0);if(m.length()>.5)vel.copy(m.applyQuaternion(headYaw).multiplyScalar(2)).y=2.5}
+  // snap turn and arm reset
+  const x=hands.find(h=>h.side==1&&h.pad)?.pad.axes[2]||0;
+  if(Math.abs(x)>.7&&!turned){refreshHead();const q=Q().setFromAxisAngle(UP,-Math.sign(x)*Math.PI/4);rig.position.sub(head).applyQuaternion(q).add(head);rig.quaternion.premultiply(q);hands.forEach(h=>h.fresh=true);turned=true}
+  if(Math.abs(x)<.3)turned=false;
+  if(hands.some(h=>h.pad?.buttons[4]?.pressed))arms.forEach(a=>{if(!a.on)restore(a)});
+  if(rig.position.y<-8){rig.position.copy(spot()).y+=1.1;vel.set(0,0,0);hands.forEach(h=>h.fresh=true)}
+
+  // thrown arms
+  for(const a of arms){if(a.on||hands.some(h=>h.hold===a))continue;const p=a.prop;a.vel.y-=9.8*dt;const s=sweep(p.position,p.position.clone().addScaledVector(a.vel,dt),.09),want=p.position.clone().addScaledVector(a.vel,dt);
+    p.position.copy(s.p);if(s.hit){const d=s.p.clone().sub(want);if(d.lengthSq()>1e-8){d.normalize();a.vel.addScaledVector(d,-1.4*Math.min(0,a.vel.dot(d)))}a.vel.multiplyScalar(.85)}
+    if(a.vel.length()>1.5){p.rotateX(a.vel.length()*dt*3);for(const b of bots)if(b.g.position.clone().add(V(0,.6,0)).distanceTo(p.position)<.6){b.stun=3;if(!it&&cool<=0)tag(b)}}
+    else p.quaternion.slerp(Q().setFromUnitVectors(V(0,-1,0),V(1,0,0)),.1);
+    if(p.position.y<-8)restore(a)}
+
+  // apes and tag
+  cool-=dt;refreshHead();
+  for(const b of bots){const p=b.g.position,c=p.clone().add(V(0,.6,0)),far=c.distanceTo(head);b.stun-=dt;
+    if(b.stun<=0&&!(b===it&&cool>0)){
+      if(b===it)b.dir=Math.atan2(head.x-p.x,head.z-p.z);else if(!it&&far<6)b.dir=Math.atan2(p.x-head.x,p.z-head.z);else b.dir+=(Math.random()-.5)*dt*3;
+      for(let k=0;k<8;k++){const d=V(Math.sin(b.dir),0,Math.cos(b.dir)),w=cast(c,d);if(!w||w.distance>.5)break;b.dir+=.8}
+      const q=c.clone().addScaledVector(V(Math.sin(b.dir),0,Math.cos(b.dir)),(b===it?1.8:2.2)*dt);push(q,.3);p.x=q.x;p.z=q.z;
+      const down=cast(q,V(0,-1,0));if(down&&down.distance<1.2)p.y=down.point.y}
+    b.g.rotation.y=b.dir;b.g.rotation.z=b.stun>0?1.4:0;
+    b.arms.forEach((o,i)=>o.rotation.z+=Math.cos(performance.now()/120+i*3)*dt*2);
+    const touched=far<.7||hands.some(h=>h.pad&&arms[h.side].on&&h.world.distanceTo(c)<.4);
+    if(cool<=0&&touched){if(b===it)tag(null);else if(!it)tag(b)}}
+
+  // draw your ape
+  refreshHead();
+  me.quaternion.copy(headYaw).multiply(Q().setFromAxisAngle(UP,Math.PI));
+  me.position.copy(head).add(V(0,-.5,.12).applyQuaternion(headYaw));me.updateMatrixWorld(true);
+  arms.forEach((a,i)=>{const h=hands.find(h=>h.side==i&&h.pad);a.bones[0].scale.copy(a.scale).multiplyScalar(a.on?1:.001);if(a.on&&h)ik(a,h.world,i);else a.bones[0].updateWorldMatrix(false,true)});
+}
+tint();status();
+const clock=new T.Clock();let warm=0;
+R.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),1/45);
+  if(R.xr.isPresenting){R.xr.updateCamera(cam);if(++warm>10&&dt>0)step(dt)}else{warm=0;hands.forEach(h=>h.fresh=true);cam.position.set(0,0,0)}
+  R.render(scene,cam)});
+document.body.append(VRButton.createButton(R));
+say('Ready. Open this page in your headset’s browser and press Enter VR.');
+</script>
